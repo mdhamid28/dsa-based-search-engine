@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>DSA Search</title>
+<style>
+  body { font-family: sans-serif; max-width: 900px; margin: 40px auto; padding: 0 16px; background: #f9f9f9; }
+  h1 { font-size: 1.4rem; margin-bottom: 20px; }
+
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  input[type="text"] { flex: 1; padding: 8px 12px; font-size: 0.95rem; border: 1px solid #ccc; border-radius: 6px; min-width: 200px; }
+  select { padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 0.9rem; }
+  button { padding: 8px 18px; background: #2563eb; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 0.9rem; }
+  button:hover { background: #1d4ed8; }
+
+  #status { font-size: 0.82rem; color: #666; margin-bottom: 12px; }
+
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+  th { background: #f1f5f9; text-align: left; padding: 10px 12px; font-size: 0.8rem; color: #444; border-bottom: 1px solid #e2e8f0; }
+  td { padding: 9px 12px; font-size: 0.85rem; border-bottom: 1px solid #f1f5f9; vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: #f8faff; }
+
+  a { color: #2563eb; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+
+  .badge { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.72rem; font-weight: 600; }
+  .Easy   { background: #d1fae5; color: #065f46; }
+  .Medium { background: #fef3c7; color: #92400e; }
+  .Hard   { background: #fee2e2; color: #991b1b; }
+  .Unknown{ background: #f1f5f9; color: #64748b; }
+
+  .tags { font-size: 0.72rem; color: #64748b; }
+
+  #similar-btn { background: #7c3aed; }
+  #similar-btn:hover { background: #6d28d9; }
+</style>
+</head>
+<body>
+
+<h1>DSA Search Engine</h1>
+
+<div class="controls">
+  <input type="text" id="query" placeholder="Search problems..." />
+  <select id="platform">
+    <option value="">All Platforms</option>
+    <option value="Codeforces">Codeforces</option>
+    <option value="LeetCode">LeetCode</option>
+  </select>
+  <select id="difficulty">
+    <option value="">All Difficulties</option>
+    <option value="Easy">Easy</option>
+    <option value="Medium">Medium</option>
+    <option value="Hard">Hard</option>
+  </select>
+  <button onclick="doSearch()">Search</button>
+  <button id="similar-btn" onclick="doSimilar()">Find Similar</button>
+</div>
+
+<div id="status">Loading problems...</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>#</th>
+      <th>Title</th>
+      <th>Platform</th>
+      <th>Difficulty</th>
+      <th>Tags</th>
+      <th>Score</th>
+    </tr>
+  </thead>
+  <tbody id="results"></tbody>
+</table>
+
+<script>
+let problems = [];
+let tfidf = {};   // term -> {docIndex -> tfidf score}
+let idf = {};
+const N_SHOW = 50;
+
+// ── Load data ─────────────────────────────────────────────────────────────────
+fetch("data/problems.json")
+  .then(r => r.json())
+  .then(data => {
+    problems = Array.isArray(data) ? data : Object.values(data);
+    document.getElementById("status").textContent =
+      `${problems.length.toLocaleString()} problems loaded. Start searching.`;
+    buildTFIDF();
+  })
+  .catch(() => {
+    document.getElementById("status").textContent =
+      "Could not load problems.json. Run: python -m http.server 5000";
+  });
+
+// ── TF-IDF ────────────────────────────────────────────────────────────────────
+function tokenize(text) {
+  return (text || "").toLowerCase().match(/[a-z0-9]+/g) || [];
+}
+
+function docText(p) {
+  const title = (p.title || "");
+  const tags  = (p.tags || []).join(" ");
+  // title twice = higher weight
+  return `${title} ${title} ${tags}`;
+}
+
+function buildTFIDF() {
+  const df = {};   // term -> doc count
+  const tf = problems.map(p => {
+    const tokens = tokenize(docText(p));
+    const freq = {};
+    tokens.forEach(t => { freq[t] = (freq[t] || 0) + 1; });
+    // normalize
+    const len = tokens.length || 1;
+    Object.keys(freq).forEach(t => {
+      freq[t] = freq[t] / len;
+      df[t] = (df[t] || 0) + 1;
+    });
+    return freq;
+  });
+
+  const N = problems.length;
+  Object.keys(df).forEach(t => {
+    idf[t] = Math.log((N + 1) / (df[t] + 1)) + 1;
+  });
+
+  // store tfidf vectors per doc (sparse: only nonzero terms)
+  tfidf = tf.map(freq => {
+    const vec = {};
+    Object.keys(freq).forEach(t => { vec[t] = freq[t] * (idf[t] || 1); });
+    return vec;
+  });
+}
+
+function queryScore(vec, queryTokens) {
+  return queryTokens.reduce((s, t) => s + (vec[t] || 0) * (idf[t] || 0), 0);
+}
+
+function cosine(vecA, vecB) {
+  let dot = 0, normA = 0, normB = 0;
+  Object.keys(vecA).forEach(t => {
+    dot   += vecA[t] * (vecB[t] || 0);
+    normA += vecA[t] * vecA[t];
+  });
+  Object.keys(vecB).forEach(t => { normB += vecB[t] * vecB[t]; });
+  return (normA && normB) ? dot / (Math.sqrt(normA) * Math.sqrt(normB)) : 0;
+}
+
+// ── Filters ───────────────────────────────────────────────────────────────────
+function applyFilters(list) {
+  const plat = document.getElementById("platform").value;
+  const diff = document.getElementById("difficulty").value;
+  return list.filter(({p}) =>
+    (!plat || p.platform === plat) &&
+    (!diff || p.difficulty === diff)
+  );
+}
+
+// ── Search ────────────────────────────────────────────────────────────────────
+function doSearch() {
+  const q = document.getElementById("query").value.trim();
+  const tokens = tokenize(q);
+
+  let scored;
+  if (!tokens.length) {
+    // no query — show all, score = 1
+    scored = problems.map((p, i) => ({ p, score: 1 }));
+  } else {
+    scored = problems.map((p, i) => ({ p, score: queryScore(tfidf[i], tokens) }));
+    scored.sort((a, b) => b.score - a.score);
+  }
+
+  render(applyFilters(scored).slice(0, N_SHOW), tokens.length > 0);
+}
+
+// ── Similarity ────────────────────────────────────────────────────────────────
+function doSimilar() {
+  const q = document.getElementById("query").value.trim().toUpperCase();
+  const idx = problems.findIndex(p => p.id && p.id.toUpperCase() === q);
+  if (idx === -1) {
+    document.getElementById("status").textContent =
+      `Problem ID "${q}" not found. Try e.g. CF-4A or LC-1`;
+    return;
+  }
+  const srcVec = tfidf[idx];
+  const scored = problems
+    .map((p, i) => ({ p, score: i === idx ? -1 : cosine(srcVec, tfidf[i]) }))
+    .sort((a, b) => b.score - a.score);
+
+  render(applyFilters(scored).slice(0, N_SHOW), true);
+}
+
+// ── Render ────────────────────────────────────────────────────────────────────
+function render(items, showScore) {
+  const tbody = document.getElementById("results");
+  tbody.innerHTML = "";
+  document.getElementById("status").textContent =
+    `${items.length} result(s)`;
+
+  items.forEach(({p, score}, i) => {
+    const diff = p.difficulty || "Unknown";
+    const tags = (p.tags || []).slice(0, 4).join(", ");
+    const sc   = showScore ? (score * 100).toFixed(1) + "%" : "—";
+    const tr   = document.createElement("tr");
+    tr.innerHTML = `
+      <td>${i + 1}</td>
+      <td><a href="${p.url}" target="_blank">${p.title}</a></td>
+      <td>${p.platform}</td>
+      <td><span class="badge ${diff}">${diff}</span></td>
+      <td class="tags">${tags}</td>
+      <td>${sc}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+// search on Enter
+document.getElementById("query").addEventListener("keydown", e => {
+  if (e.key === "Enter") doSearch();
+});
+</script>
+</body>
+</html>
